@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture du projet AI4I</title>
+<meta name="claude:search" content="Page explicative d'un pipeline Big Data de maintenance prédictive : un schéma cliquable montre le trajet d'un message de capteur à travers Kafka, NiFi, HBase, Spark ML, Spark Streaming et Zeppelin. Chaque composant a une fiche qui dit ce qu'il est et ce qu'il fait dans le projet. Style tableau de contrôle, gris acier, noir et rouge.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#fff,#22262b);--ink:light-dark(#0b0c0d,#eef1f3);--mute:light-dark(#4a535b,#a3acb4);--line:light-dark(#9aa4ad,#3b4248);--red:#e8251a;--ok:light-dark(#0b0c0d,#eef1f3)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;font-weight:600;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,4.4vw,52px)}
+h2{font-size:clamp(26px,3vw,36px);margin-bottom:18px}
+h3{font-size:21px}
+p{margin:.5em 0;max-width:70ch}
+.lead{font-size:18px;color:var(--mute);margin-top:12px}
+.dark{background:var(--ink);color:var(--bg)}
+.dark .lead,.dark p{color:var(--bg)}
+figure{margin:22px 0 0;background:var(--panel);padding:16px;border-radius:6px}
+.scroll{overflow-x:auto}
+svg{display:block;width:100%;min-width:900px;height:auto;font:13px Inter,sans-serif}
+svg .n rect{fill:var(--panel);stroke:var(--ink);stroke-width:1.5;cursor:pointer}
+svg .n text{fill:var(--ink);pointer-events:none}
+svg .n .s{fill:var(--mute);font-size:11.5px}
+svg .n:hover rect,svg .n:focus rect{stroke:var(--red);stroke-width:3;outline:none}
+svg .n.sel rect{fill:var(--red)}svg .n.sel text{fill:#fff}
+svg .e path{fill:none;stroke:var(--line);stroke-width:2;marker-end:url(#a)}
+svg .e text{fill:var(--mute);font-size:11.5px;stroke:var(--panel);stroke-width:5px;paint-order:stroke;stroke-linejoin:round}
+svg .e.on path{stroke:var(--red);stroke-width:3.5;marker-end:url(#ar)}
+svg .e.on text{fill:var(--red);font-weight:600}
+figcaption{font-size:14px;color:var(--mute);margin-top:10px}
+.ctl{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;align-items:center}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 18px;border:2px solid var(--ink);background:var(--panel);color:var(--ink);border-radius:4px;cursor:pointer}
+button[aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+#story{margin-top:14px;background:var(--panel);border-radius:6px;padding:4px 18px}
+#story ol{margin:10px 0;padding-left:22px}#story li{margin:6px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:14px}
+.card{background:var(--panel);border-radius:6px;padding:20px;border:3px solid transparent;scroll-margin-top:20px}
+.card.sel{border-color:var(--red)}
+.card .what{color:var(--mute);font-size:15px;margin-top:6px}
+.card dl{margin:12px 0 0}.card dt{font-weight:600;font-size:14px;margin-top:10px}.card dd{margin:2px 0 0}
+code{font-size:.92em;background:light-dark(#eef1f3,#2e3338);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px;counter-reset:s}
+.steps div{background:var(--panel);border-radius:6px;padding:16px;border-top:4px solid var(--ink)}
+.steps b{display:block;font-family:"Inter Tight",sans-serif;font-size:18px}
+.bars div{display:grid;grid-template-columns:10.5em minmax(0,1fr) 3.4em;gap:10px;align-items:center;margin:8px 0}
+.bars i{display:block;height:26px;background:var(--line);border-radius:2px}
+.bars .best i{background:var(--red)}.bars .best{font-weight:600}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:22px}
+.kpis div{background:var(--panel);border-radius:6px;padding:16px}
+.kpis b{display:block;font-family:"Inter Tight",sans-serif;font-size:36px;line-height:1.05}
+.kpis span{font-size:14px;color:var(--mute)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:28px}
+@media (prefers-reduced-motion:no-preference){.card,svg .e path{transition:.2s}}
+</style>
+</head>
+<body>
+
+<header class="band"><div class="wrap">
+<h1>Des capteurs aux prédictions de panne, en temps réel</h1>
+<p class="lead">Le projet simule des machines industrielles qui envoient leurs mesures. Ces mesures sont contrôlées, archivées, servent à entraîner un modèle de prédiction de panne, puis ce modèle juge chaque nouvelle mesure dès qu'elle arrive. Clique sur un composant du schéma pour lire sa fiche, ou suis le trajet d'un message.</p>
+
+<figure>
+<div class="scroll">
+<svg id="d" viewBox="0 0 1200 400" role="img" aria-label="Schéma du pipeline : le producteur envoie les mesures dans Kafka, NiFi les vérifie, les valides vont dans HBase et dans Kafka, Spark ML apprend sur HBase, Spark Streaming prédit sur le flux, Zeppelin affiche les résultats.">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--line)"/></marker>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#e8251a"/></marker>
+</defs>
+<g id="edges"></g><g id="nodes"></g>
+</svg>
+</div>
+<div class="ctl" role="group" aria-label="Trajets">
+<button id="b-ok" aria-pressed="false">Suivre un message valide</button>
+<button id="b-bad" aria-pressed="false">Suivre un message invalide</button>
+<button id="b-ml" aria-pressed="false">Voir l'apprentissage</button>
+</div>
+<div id="story" hidden></div>
+<figcaption>Les flèches indiquent le sens des données. Les trois cases « Kafka » sont trois files de messages (des topics) dans le même serveur Kafka.</figcaption>
+</figure>
+</div></header>
+
+<section class="band dark"><div class="wrap">
+<h2>L'idée en une phrase par étape</h2>
+<div class="steps">
+<div><b>1. Produire</b>Un script lit le fichier AI4I et envoie chaque ligne comme si un capteur venait de mesurer.</div>
+<div><b>2. Contrôler</b>NiFi vérifie chaque message. Les messages abîmés sont mis de côté.</div>
+<div><b>3. Archiver</b>Les messages corrects sont rangés dans HBase : c'est l'historique.</div>
+<div><b>4. Apprendre</b>Spark ML entraîne 4 modèles sur l'historique et garde le meilleur.</div>
+<div><b>5. Prédire</b>Spark Streaming applique ce modèle aux nouveaux messages, toutes les 5 secondes.</div>
+<div><b>6. Montrer</b>Zeppelin affiche les prédictions en graphiques.</div>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Chaque composant et son rôle</h2>
+<div class="grid" id="cards"></div>
+</div></section>
+
+<section class="band"><div class="wrap two">
+<div>
+<h2>Le modèle retenu : RandomForest</h2>
+<p>On a entraîné 4 algorithmes sur les mêmes données et comparé leur <b>AUC-PR</b>, une note de 0 à 1 qui mesure à quel point le modèle repère les pannes sans crier au loup. Elle convient ici parce que les pannes sont rares (3,4 % des mesures) : un modèle qui dirait toujours « pas de panne » aurait 96,6 % de bonnes réponses tout en étant inutile.</p>
+<div class="bars" id="bars"></div>
+<p style="font-size:14px;color:var(--mute)">Scores sur 20 % de l'historique mis de côté pendant l'entraînement.</p>
+</div>
+<div>
+<h2>Ce que les tests prouvent</h2>
+<p><b>7 tests unitaires</b> vérifient des morceaux isolés : un message cassé casse vraiment le schéma, les features sont bien calculées, l'entraînement choisit bien le meilleur modèle.</p>
+<p><b>1 test de bout en bout</b> (<code>tests/check_pipeline.py</code>) fait 11 vérifications sur le pipeline réel : chacun des 198 messages invalides est dans <code>sensors-invalid</code> et nulle part ailleurs, HBase contient exactement les messages valides, et chaque message valide du flux a reçu une prédiction.</p>
+<div class="kpis">
+<div><b>10 000</b><span>messages envoyés</span></div>
+<div><b>198</b><span>rejetés par NiFi, tous ceux qu'on avait cassés exprès</span></div>
+<div><b>24 / 39</b><span>pannes réelles du flux détectées</span></div>
+<div><b>3</b><span>fausses alertes sur 1 948 événements</span></div>
+</div>
+</div>
+</div></section>
+
+<script>
+{
+const N=[
+ {id:"csv",x:20,y:30,w:120,t:"Dataset AI4I",s:"fichier CSV"},
+ {id:"prod",x:20,y:170,w:120,t:"Producteur",s:"producer.py"},
+ {id:"raw",x:220,y:170,w:120,t:"Kafka",s:"sensors-raw"},
+ {id:"nifi",x:420,y:160,w:130,h:80,t:"NiFi",s:"contrôle"},
+ {id:"hbase",x:640,y:30,w:130,t:"HBase",s:"historique"},
+ {id:"valid",x:640,y:170,w:130,t:"Kafka",s:"sensors-valid"},
+ {id:"invalid",x:640,y:310,w:130,t:"Kafka",s:"sensors-invalid"},
+ {id:"ml",x:860,y:30,w:130,t:"Spark ML",s:"train.py"},
+ {id:"stream",x:860,y:170,w:130,t:"Spark Streaming",s:"stream.py"},
+ {id:"zep",x:1070,y:170,w:110,t:"Zeppelin",s:"graphiques"}
+];
+const E=[
+ {f:"csv",t:"prod",l:"lit",p:"ok bad"},
+ {f:"prod",t:"raw",l:"envoie",p:"ok bad"},
+ {f:"raw",t:"nifi",l:"ConsumeKafka",p:"ok bad"},
+ {f:"nifi",t:"hbase",l:"PutHBaseRecord",p:"ok ml"},
+ {f:"nifi",t:"valid",l:"valide",p:"ok"},
+ {f:"nifi",t:"invalid",l:"invalide",p:"bad"},
+ {f:"hbase",t:"ml",l:"lit l'historique",p:"ml"},
+ {f:"ml",t:"stream",l:"meilleur modèle",p:"ml"},
+ {f:"valid",t:"stream",l:"lit le flux",p:"ok"},
+ {f:"stream",t:"zep",l:"prédictions",p:"ok"}
+];
+const C={
+ csv:{n:"Dataset AI4I 2020",w:"Un fichier de données public (UCI).",r:"10 000 lignes, chacune décrit une machine à un instant : type de machine (L, M, H), température de l'air et du procédé, vitesse de rotation, couple, usure de l'outil, et si la machine est tombée en panne. C'est la colonne « panne » que le modèle apprend à prédire.",f:"data/ai4i2020.csv"},
+ prod:{n:"Producteur",w:"Un petit programme Python qui joue le rôle des capteurs.",r:"Il lit le CSV et envoie chaque ligne à Kafka sous forme de message JSON. Les 8 000 premières lignes partent d'un coup pour constituer l'historique, les 2 000 dernières partent au rythme de 20 par seconde pour simuler le temps réel. Il abîme volontairement environ 2 % des messages (champ manquant, texte à la place d'un nombre, JSON coupé) pour prouver que NiFi les détecte.",f:"producer/producer.py"},
+ raw:{n:"Apache Kafka",w:"Une boîte aux lettres géante et ultra-rapide entre programmes.",r:"Les programmes qui envoient (producteurs) déposent des messages dans des files appelées topics. Ceux qui lisent (consommateurs) viennent les chercher à leur rythme. Kafka garde les messages, donc personne ne perd rien si un lecteur est lent ou redémarre. Ici, trois topics : sensors-raw (tout ce qui arrive), sensors-valid (après contrôle) et sensors-invalid (les rejets).",f:"docker-compose.yml (service kafka)"},
+ nifi:{n:"Apache NiFi",w:"Un outil d'aiguillage de données qu'on dessine comme un schéma, avec des boîtes appelées processeurs.",r:"Notre flux a 5 processeurs. ConsumeKafka lit sensors-raw. ValidateRecord compare chaque message à un schéma (liste des champs obligatoires et de leur type). Un message conforme part vers PutHBaseRecord, qui l'écrit dans HBase, et vers PublishKafka, qui l'envoie dans sensors-valid. Un message non conforme part dans sensors-invalid. On a construit ce flux avec un script plutôt qu'à la souris, pour pouvoir le recréer à l'identique.",f:"nifi/setup_flow.py · interface http://localhost:8080/nifi"},
+ hbase:{n:"Apache HBase",w:"Une base de données NoSQL faite pour stocker des milliards de lignes.",r:"Elle garde l'historique de toutes les mesures valides dans la table sensor_history. Chaque ligne est retrouvée par sa clé, l'identifiant de l'événement (par exemple 00042), et ses valeurs sont rangées dans une famille de colonnes nommée d. L'historique grossit à mesure que le flux arrive.",f:"table sensor_history · interface http://localhost:16010"},
+ valid:{n:"Topic sensors-valid",w:"La file Kafka des messages qui ont passé le contrôle.",r:"Spark Streaming n'écoute que cette file : il ne voit donc jamais un message abîmé.",f:"Kafka"},
+ invalid:{n:"Topic sensors-invalid",w:"La file Kafka des messages rejetés.",r:"On les garde au lieu de les jeter : en vrai, une équipe irait voir quel capteur envoie des données fausses. Le test de bout en bout vérifie que les 198 messages abîmés exprès y sont tous.",f:"Kafka"},
+ ml:{n:"Spark ML (entraînement)",w:"La bibliothèque d'apprentissage automatique d'Apache Spark, un moteur de calcul distribué.",r:"Le script lit tout l'historique dans HBase et prépare les données : il ajoute des mesures calculées (écart de température, puissance, usure × couple) et met les valeurs à la même échelle. Il entraîne ensuite 4 modèles (régression logistique, arbre de décision, forêt aléatoire, gradient boosting), en donnant plus de poids aux pannes parce qu'elles sont rares. Il garde le meilleur selon l'AUC-PR et le sauvegarde avec sa préparation des données, pour que le flux soit traité exactement de la même façon.",f:"spark/train.py, spark/common.py → models/best"},
+ stream:{n:"Spark Structured Streaming",w:"La partie de Spark qui traite des données qui n'arrêtent pas d'arriver.",r:"Le job écoute sensors-valid et, toutes les 5 secondes, prend le paquet de messages arrivés (un micro-batch), le passe dans le modèle sauvegardé et écrit pour chaque message la prédiction (panne oui/non) et sa probabilité. Les résultats sont écrits en Parquet, un format de fichier en colonnes que Spark et Zeppelin lisent vite.",f:"spark/stream.py → data/predictions"},
+ zep:{n:"Apache Zeppelin",w:"Un cahier de calcul dans le navigateur, où chaque paragraphe est une requête qui s'affiche en tableau ou en graphique.",r:"Le notebook « AI4I - Prédictions temps réel » montre la comparaison des modèles, les indicateurs du flux, la matrice de confusion (prédit contre réel), le débit par tranche de 10 secondes, le risque par type de machine, un nuage de points couple/vitesse coloré par prédiction et les 25 événements les plus à risque.",f:"zeppelin/create_note.py · http://localhost:8081"},
+ docker:{n:"Docker Compose",w:"L'outil qui démarre tous les logiciels d'un coup, chacun dans sa boîte isolée (un conteneur).",r:"Un seul fichier décrit les 6 conteneurs (Kafka, HBase, NiFi, Spark, producteur, Zeppelin), leurs versions et la mémoire de chacun, pour que tout tienne dans les 8 Go donnés à Docker. Une commande, docker compose up, lance l'ensemble sur n'importe quel PC.",f:"docker-compose.yml"},
+ tests:{n:"Tests",w:"Des programmes qui vérifient automatiquement que le reste fonctionne.",r:"Les tests unitaires contrôlent des fonctions isolées en quelques secondes. Le test de bout en bout interroge Kafka, HBase, le modèle et les prédictions réelles pour prouver que tout le pipeline a fait son travail.",f:"tests/test_producer.py, tests/test_spark.py, tests/check_pipeline.py"}
+};
+const STORY={
+ ok:["Le producteur lit une ligne de la partie « temps réel » du CSV et l'envoie dans sensors-raw.","NiFi la lit et la compare au schéma : tous les champs sont là et du bon type, donc elle est valide.","Elle est écrite dans HBase (l'historique grossit) et republiée dans sensors-valid.","Dans les 5 secondes, Spark Streaming la passe dans le modèle, qui donne une probabilité de panne et une prédiction (panne ou pas).","La prédiction rejoint le fichier Parquet et apparaît dans Zeppelin."],
+ bad:["Le producteur envoie un message où la vitesse de rotation vaut « ERR » au lieu d'un nombre.","NiFi le compare au schéma : un nombre entier était attendu, le message est invalide.","Il part dans sensors-invalid. Il n'atteint ni HBase ni Spark, donc il ne pollue ni l'historique ni les prédictions."],
+ ml:["NiFi a rangé 7 854 mesures valides dans HBase, dont 296 pannes.","train.py les lit, prépare les features et entraîne 4 modèles.","Chaque modèle est noté sur des données qu'il n'a pas vues. RandomForest gagne avec une AUC-PR de 0,868.","Le modèle gagnant est sauvegardé dans models/best, puis chargé par Spark Streaming au démarrage."]
+};
+const R=[["RandomForest",.868],["GBT",.826],["DecisionTree",.538],["LogisticRegression",.445]];
+const byId=Object.fromEntries(N.map(n=>[n.id,{...n,h:n.h||56}]));
+const mid=(n,side)=>side=="r"?[n.x+n.w,n.y+n.h/2]:side=="l"?[n.x,n.y+n.h/2]:side=="t"?[n.x+n.w/2,n.y]:[n.x+n.w/2,n.y+n.h];
+const d=document.getElementById("d");
+const path=e=>{const a=byId[e.f],b=byId[e.t];let p,q;
+ if(a.id=="csv"){p=mid(a,"b");q=mid(b,"t")}
+ else if(a.id=="ml"){p=mid(a,"b");q=mid(b,"t")}
+ else{p=mid(a,"r");q=mid(b,"l")}
+ const mx=(p[0]+q[0])/2;
+ const dd=(p[0]==q[0])?`M${p[0]} ${p[1]}L${q[0]} ${q[1]-2}`:`M${p[0]} ${p[1]}C${mx} ${p[1]} ${mx} ${q[1]} ${q[0]-2} ${q[1]}`;
+ const lx=p[0]==q[0]?p[0]+8:mx,ly=p[0]==q[0]?(p[1]+q[1])/2+4:(p[1]+q[1])/2-6;
+ return `<g class="e" data-p="${e.p}"><path d="${dd}"/><text x="${lx}" y="${ly}" text-anchor="${p[0]==q[0]?"start":"middle"}">${e.l}</text></g>`};
+document.getElementById("edges").innerHTML=E.map(path).join("");
+document.getElementById("nodes").innerHTML=N.map(n=>{const h=n.h||56;return `<g class="n" data-id="${n.id}" tabindex="0" role="button" aria-label="${C[n.id].n}"><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${h}" rx="4"/><text x="${n.x+n.w/2}" y="${n.y+h/2-3}" text-anchor="middle" font-weight="600">${n.t}</text><text class="s" x="${n.x+n.w/2}" y="${n.y+h/2+14}" text-anchor="middle">${n.s}</text></g>`}).join("");
+const order=["docker","csv","prod","raw","nifi","valid","invalid","hbase","ml","stream","zep","tests"];
+document.getElementById("cards").innerHTML=order.map(k=>{const c=C[k];return `<article class="card" id="c-${k}"><h3>${c.n}</h3><p class="what">${c.w}</p><dl><dt>Son rôle ici</dt><dd>${c.r}</dd><dt>Où le trouver</dt><dd><code>${c.f}</code></dd></dl></article>`}).join("");
+document.getElementById("bars").innerHTML=R.map((r,i)=>`<div class="${i?"":"best"}"><span>${r[0]}</span><i style="width:${r[1]*100}%"></i><span>${r[1].toFixed(3).replace(".",",")}</span></div>`).join("");
+const sel=id=>{
+ d.querySelectorAll(".n").forEach(g=>g.classList.toggle("sel",g.dataset.id==id));
+ document.querySelectorAll(".card").forEach(c=>c.classList.toggle("sel",c.id=="c-"+id));
+ document.getElementById("c-"+id).scrollIntoView({behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth",block:"center"});
+};
+d.querySelectorAll(".n").forEach(g=>{g.addEventListener("click",()=>sel(g.dataset.id));g.addEventListener("keydown",e=>{if(e.key=="Enter"||e.key==" "){e.preventDefault();sel(g.dataset.id)}})});
+const story=document.getElementById("story");
+const btns={ok:"b-ok",bad:"b-bad",ml:"b-ml"};
+let cur=null;
+const show=k=>{cur=cur==k?null:k;
+ for(const [kk,b] of Object.entries(btns))document.getElementById(b).setAttribute("aria-pressed",String(cur==kk));
+ d.querySelectorAll(".e").forEach(g=>g.classList.toggle("on",!!cur&&g.dataset.p.split(" ").includes(cur)));
+ story.hidden=!cur;
+ if(cur)story.innerHTML="<ol>"+STORY[cur].map(s=>`<li>${s}</li>`).join("")+"</ol>";
+};
+for(const [k,b] of Object.entries(btns))document.getElementById(b).addEventListener("click",()=>show(k));
+show("ok");
+}
+</script>
+</body>
+</html>

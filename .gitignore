@@ -1,0 +1,17 @@
+# Sorties générées par le pipeline (recréées par les commandes du README)
+data/predictions/
+data/checkpoints/
+data/*.log
+data/invalid_ids_*.txt
+models/
+zeppelin/notebook/
+# Python / LaTeX
+__pycache__/
+.pytest_cache/
+rapport/*.aux
+rapport/*.log
+rapport/*.out
+rapport/*.toc
+rapport/*.fls
+rapport/*.fdb_latexmk
+rapport/*.synctex.gz

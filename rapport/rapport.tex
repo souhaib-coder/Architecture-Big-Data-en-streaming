@@ -1,0 +1,556 @@
+\documentclass[11pt,a4paper]{report}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,babel}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{accent}{HTML}{C0392B}
+\definecolor{fond}{HTML}{F4F6F7}
+\definecolor{trait}{HTML}{7F8C8D}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{fond},
+  frame=single, rulecolor=\color{trait!50},
+  breaklines=true, columns=flexible, keepspaces=true,
+  keywordstyle=\color{accent}\bfseries,
+  commentstyle=\color{trait}\itshape,
+  stringstyle=\color{teal},
+  showstringspaces=false,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {É}{{\'E}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ù}{{\`u}}1 {û}{{\^u}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1
+           {→}{{$\rightarrow$}}1 {×}{{$\times$}}1
+}
+
+\newcommand{\capture}[3][\textwidth]{%
+  \begin{figure}[H]\centering
+  \fbox{\includegraphics[width=\dimexpr#1-2\fboxsep-2\fboxrule\relax]{images/#2}}
+  \caption{#3}\label{fig:#2}
+  \end{figure}}
+
+\title{\textbf{Architecture Big Data en streaming}\\[4pt]
+\large Maintenance prédictive sur le jeu de données AI4I 2020\\
+avec Kafka, NiFi, HBase, Spark Streaming, Spark ML et Zeppelin}
+\author{Souhaib Sellab \\ Hicham Chakir}
+\date{12 décembre 2026}
+
+\setlength{\emergencystretch}{3em}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Ce projet met en place une chaîne de traitement complète qui prédit, en temps réel, les pannes de machines industrielles à partir de mesures de capteurs simulés. Les messages transitent par Apache Kafka, sont contrôlés par Apache NiFi, archivés dans HBase, puis servent à entraîner quatre modèles Spark ML. Le meilleur modèle, une forêt aléatoire (AUC-PR de 0,868), est appliqué au flux par Spark Structured Streaming, et les résultats sont visualisés dans Apache Zeppelin. Sur le flux de test, le système détecte 24 des 39 pannes réelles avec 3 fausses alertes sur 1\,948 mesures. Un test de bout en bout de 11 vérifications valide l'ensemble sur une installation repartie de zéro.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\chapter{Introduction}
+
+\section{Contexte}
+Dans l'industrie, une panne imprévue arrête une ligne de production. La maintenance prédictive cherche à l'anticiper : on surveille en continu les capteurs des machines, et un modèle appris sur l'historique signale les machines dont l'état ressemble à celui qui précède une panne. Cela pose deux problèmes de type Big Data : ingérer un flux continu de mesures de façon fiable, et appliquer un modèle d'apprentissage automatique à ce flux avec une faible latence.
+
+\section{Objectifs}
+Le sujet demandait de :
+\begin{enumerate}
+  \item collecter des données depuis une source simulant des capteurs et constituer un historique dans HBase ;
+  \item créer un topic Kafka pour recevoir les événements et utiliser NiFi (ConsumeKafka et ValidateRecord) pour contrôler les messages ;
+  \item traiter les flux avec Spark Streaming, effectuer le prétraitement, entraîner plusieurs modèles Spark ML sur l'historique et sélectionner le meilleur ;
+  \item utiliser le modèle entraîné pour produire des prédictions sur le flux et visualiser les résultats dans Zeppelin ;
+  \item effectuer des tests.
+\end{enumerate}
+Tous ces objectifs sont atteints. Le tableau~\ref{tab:objectifs} indique où chacun est réalisé.
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright}p{5.3cm}X}
+\toprule
+\textbf{Objectif} & \textbf{Réalisation} \\
+\midrule
+Source de capteurs + historique HBase & \texttt{producer/producer.py} ; table HBase \texttt{sensor\_history} (chapitres~\ref{ch:collecte} et~\ref{ch:hbase}) \\
+Topic Kafka + NiFi ConsumeKafka / ValidateRecord & Topics \texttt{sensors-raw}, \texttt{sensors-valid}, \texttt{sensors-invalid} ; flux NiFi \texttt{ai4i-ingestion} (chapitre~\ref{ch:nifi}) \\
+Prétraitement + plusieurs modèles + sélection & \texttt{spark/common.py}, \texttt{spark/train.py} : 4 modèles, sélection par AUC-PR (chapitre~\ref{ch:ml}) \\
+Prédictions sur le flux & \texttt{spark/stream.py} (Structured Streaming, micro-batches de 5~s) (chapitre~\ref{ch:stream}) \\
+Visualisation Zeppelin & Notebook « AI4I - Prédictions temps réel » (chapitre~\ref{ch:zeppelin}) \\
+Tests & 7 tests unitaires + 1 test de bout en bout à 11 vérifications (chapitre~\ref{ch:tests}) \\
+\bottomrule
+\end{tabularx}
+\caption{Correspondance entre les objectifs du sujet et le travail réalisé.}\label{tab:objectifs}
+\end{table}
+
+%======================================================================
+\chapter{Architecture générale}
+
+\section{Vue d'ensemble}
+La figure~\ref{fig:archi} montre le trajet des données. Chaque composant a une seule responsabilité et passe le relais au suivant par une interface standard : un topic Kafka, une table HBase ou des fichiers.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, thick, rounded corners=2pt, minimum width=2.25cm, minimum height=1.05cm, align=center, fill=white},
+  topic/.style={box, fill=fond},
+  fl/.style={-{Stealth[length=2.2mm]}, thick},
+  lab/.style={font=\scriptsize, fill=white, inner sep=1pt},
+  node distance=0.55cm and 0.75cm]
+\node[box] (csv) {Dataset\\AI4I 2020};
+\node[box, below=of csv] (prod) {Producteur\\\scriptsize producer.py};
+\node[topic, right=of prod] (raw) {Kafka\\\scriptsize sensors-raw};
+\node[box, right=of raw, minimum height=1.6cm, draw=accent, very thick] (nifi) {NiFi\\\scriptsize ConsumeKafka\\\scriptsize ValidateRecord};
+\node[box, above right=0.6cm and 0.9cm of nifi] (hbase) {HBase\\\scriptsize sensor\_history};
+\node[topic, right=0.9cm of nifi] (valid) {Kafka\\\scriptsize sensors-valid};
+\node[topic, below right=0.6cm and 0.9cm of nifi] (invalid) {Kafka\\\scriptsize sensors-invalid};
+\node[box, right=of hbase] (ml) {Spark ML\\\scriptsize train.py};
+\node[box, right=of valid] (st) {Spark\\Streaming\\\scriptsize stream.py};
+\node[box, below=of st] (zep) {Zeppelin};
+\draw[fl] (csv) -- node[lab, right]{lit} (prod);
+\draw[fl] (prod) -- (raw);
+\draw[fl] (raw) -- (nifi);
+\draw[fl] (nifi.north) |- node[lab, pos=0.75, above]{PutHBaseRecord} (hbase.west);
+\draw[fl] (nifi) -- node[lab, above]{valide} (valid);
+\draw[fl, accent] (nifi.south) |- node[lab, pos=0.75, below]{invalide} (invalid.west);
+\draw[fl] (hbase) -- node[lab, above]{historique} (ml);
+\draw[fl] (ml) -- node[lab, right]{meilleur modèle} (st);
+\draw[fl] (valid) -- (st);
+\draw[fl] (st) -- node[lab, right]{Parquet} (zep);
+\end{tikzpicture}
+\caption{Architecture du pipeline. Les trois cases grises sont trois topics du même serveur Kafka.}\label{fig:archi}
+\end{figure}
+
+Le fonctionnement se déroule en six étapes :
+\begin{enumerate}
+  \item \textbf{Produire.} Un script lit le fichier AI4I et publie chaque ligne dans Kafka, comme si un capteur venait de la mesurer.
+  \item \textbf{Contrôler.} NiFi lit chaque message et le compare à un schéma. Les messages conformes et non conformes partent sur des chemins différents.
+  \item \textbf{Archiver.} Les messages conformes sont écrits dans HBase, qui constitue l'historique.
+  \item \textbf{Apprendre.} Spark ML lit l'historique, entraîne quatre modèles et sauvegarde le meilleur.
+  \item \textbf{Prédire.} Spark Structured Streaming applique ce modèle aux nouveaux messages valides toutes les 5 secondes.
+  \item \textbf{Visualiser.} Zeppelin lit les prédictions et les présente sous forme de tableaux et de graphiques.
+\end{enumerate}
+
+\section{Rôle de chaque composant}
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{>{\bfseries}p{2.9cm}>{\raggedright}p{4.6cm}X}
+\toprule
+Composant & Qu'est-ce que c'est & Rôle dans le projet \\
+\midrule
+Apache Kafka 3.8 & Bus de messages distribué : des producteurs déposent des messages dans des files (\emph{topics}), des consommateurs les lisent à leur rythme. & Découple les capteurs du reste du système et conserve les messages : un consommateur lent ou redémarré ne perd rien. \\
+Apache NiFi 1.28 & Outil de routage de données construit à partir de processeurs reliés entre eux. & Valide chaque message et l'aiguille vers HBase et \texttt{sensors-valid}, ou vers \texttt{sensors-invalid}. \\
+Apache HBase 2.1 & Base NoSQL orientée colonnes, conçue pour des milliards de lignes. & Stocke l'historique des mesures valides utilisé pour l'entraînement. \\
+Spark ML 3.5 & Bibliothèque d'apprentissage automatique distribué de Spark. & Prépare les données, entraîne et compare quatre classifieurs. \\
+Spark Structured Streaming 3.5 & Moteur de traitement de flux de Spark, par micro-batches. & Applique le modèle au flux et écrit les prédictions. \\
+Apache Zeppelin 0.11 & Notebook web : chaque paragraphe est une requête affichée en tableau ou en graphique. & Tableau de bord des prédictions. \\
+Docker Compose & Orchestrateur de conteneurs sur une seule machine. & Démarre les 6 services d'une seule commande, avec des versions fixées. \\
+\bottomrule
+\end{tabularx}
+\caption{Les composants et leur rôle.}
+\end{table}
+
+%======================================================================
+\chapter{Données et choix techniques}
+
+\section{Le jeu de données AI4I 2020}
+Le projet utilise \emph{AI4I 2020 Predictive Maintenance Dataset}, publié par l'UCI Machine Learning Repository. C'est un jeu synthétique qui reproduit des données industrielles réelles. Il contient 10\,000 lignes, dont 339 pannes (3,4~\%). Le tableau~\ref{tab:colonnes} décrit les colonnes utilisées.
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{llX}
+\toprule
+\textbf{Colonne d'origine} & \textbf{Nom dans le projet} & \textbf{Signification} \\
+\midrule
+UDI & \texttt{udi} / \texttt{event\_id} & Identifiant unique de la mesure \\
+Product ID & \texttt{product\_id} & Numéro de série du produit \\
+Type & \texttt{type} & Qualité du produit : L (60~\%), M (30~\%), H (10~\%) \\
+Air temperature [K] & \texttt{air\_temperature} & Température ambiante \\
+Process temperature [K] & \texttt{process\_temperature} & Température du procédé \\
+Rotational speed [rpm] & \texttt{rotational\_speed} & Vitesse de rotation \\
+Torque [Nm] & \texttt{torque} & Couple \\
+Tool wear [min] & \texttt{tool\_wear} & Usure de l'outil \\
+Machine failure & \texttt{machine\_failure} & \textbf{Cible} : 1 en cas de panne \\
+\bottomrule
+\end{tabularx}
+\caption{Colonnes conservées. Les noms d'origine contiennent des espaces et des crochets, interdits dans un schéma Avro : le producteur les renomme.}\label{tab:colonnes}
+\end{table}
+
+Les colonnes TWF, HDF, PWF, OSF et RNF sont exclues. Elles indiquent le \emph{type} de panne survenue : les garder reviendrait à donner la réponse au modèle (fuite de cible).
+
+\section{Choix techniques}
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright}p{3cm}>{\raggedright}p{4.8cm}X}
+\toprule
+\textbf{Sujet} & \textbf{Choix} & \textbf{Justification} \\
+\midrule
+Dataset & AI4I 2020 plutôt que NAB ou Appliances Energy & Problème de classification supervisée net, adapté à la comparaison de modèles. \\
+Découpage & 8\,000 premières lignes = historique, 2\,000 dernières = flux & L'historique passe par tout le pipeline jusqu'à HBase, comme le demande le sujet. \\
+Langage & PySpark & Plus lisible que Scala et utilisable dans Zeppelin. \\
+Infrastructure & Docker Compose sur un PC Windows (8~Go alloués) & Reproductible avec une seule commande. \\
+Version de NiFi & 1.28.1 & NiFi 2.x a supprimé les processeurs HBase (PutHBaseRecord). \\
+Déséquilibre & Poids de classe inverses à la fréquence & Sans eux, répondre toujours « pas de panne » donne 96,6~\% de bonnes réponses. \\
+Métrique de sélection & AUC-PR & Mesure la détection de la classe rare, contrairement à l'accuracy. \\
+\bottomrule
+\end{tabularx}
+\caption{Principaux choix techniques.}
+\end{table}
+
+%======================================================================
+\chapter{Infrastructure}
+
+Toute la plateforme est décrite dans \texttt{docker-compose.yml}. Chaque service a une limite de mémoire, pour que l'ensemble tienne dans les 8~Go que Docker Desktop alloue sous Windows.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{llll}
+\toprule
+\textbf{Service} & \textbf{Image} & \textbf{Mémoire max} & \textbf{Interface web} \\
+\midrule
+kafka & \texttt{apache/kafka:3.8.0} (mode KRaft) & 1~Go & -- \\
+hbase & \texttt{harisekhon/hbase:2.1} & 1,5~Go & \texttt{localhost:16010} \\
+nifi & \texttt{apache/nifi:1.28.1} & 1,8~Go & \texttt{localhost:8080/nifi} \\
+spark & \texttt{apache/spark:3.5.3-python3} + dépendances & 2~Go & \texttt{localhost:4040} \\
+producer & \texttt{python:3.12-slim} + confluent-kafka & -- & -- \\
+zeppelin & \texttt{apache/zeppelin:0.11.2} + Spark 3.5.3 & 2~Go & \texttt{localhost:8081} \\
+\bottomrule
+\end{tabular}
+\caption{Les six conteneurs.}
+\end{table}
+
+Kafka tourne en mode KRaft, sans ZooKeeper séparé. L'image HBase embarque son propre ZooKeeper et un serveur Thrift (port 9090), par lequel Spark lit l'historique. L'image Spark est complétée par numpy, pandas, happybase, pytest et les quatre jars du connecteur Kafka. Ces jars sont intégrés à l'image pour éviter un téléchargement au lancement.
+
+%======================================================================
+\chapter{Collecte : producteur et Kafka}\label{ch:collecte}
+
+\section{Le producteur de capteurs}
+\texttt{producer/producer.py} lit le CSV et publie chaque ligne dans le topic \texttt{sensors-raw}, avec l'identifiant de la mesure comme clé Kafka. Il a deux modes :
+\begin{itemize}
+  \item \texttt{history} : les 8\,000 premières lignes, envoyées le plus vite possible pour constituer l'historique ;
+  \item \texttt{stream --rate 20} : les 2\,000 dernières lignes, à 20 messages par seconde, pour simuler le temps réel.
+\end{itemize}
+Chaque message est horodaté au moment de l'envoi, comme le ferait un vrai capteur :
+\begin{lstlisting}
+{"udi": 1, "product_id": "M14860", "type": "M", "air_temperature": 298.1,
+ "process_temperature": 308.6, "rotational_speed": 1551, "torque": 42.8,
+ "tool_wear": 0, "machine_failure": 0, "event_id": "00001",
+ "event_time": "2026-12-11T09:54:31.913516+00:00"}
+\end{lstlisting}
+
+Pour démontrer le contrôle effectué par NiFi, le producteur abîme volontairement environ 2~\% des messages, avec une graine aléatoire fixe pour que l'expérience soit reproductible. Il note leurs identifiants dans \texttt{data/invalid\_ids\_*.txt} pour les tests. Trois défauts sont injectés :
+\begin{lstlisting}[language=Python]
+def corrupt(ev, rng):
+    kind = rng.choice(["missing", "type", "malformed"])
+    bad = dict(ev)
+    if kind == "missing":
+        bad.pop("torque")                  # champ obligatoire absent
+    elif kind == "type":
+        bad["rotational_speed"] = "ERR"    # texte au lieu d'un entier
+    else:
+        return json.dumps(bad)[:-5]        # JSON tronqué
+    return json.dumps(bad)
+\end{lstlisting}
+
+\section{Les topics Kafka}
+\begin{table}[H]\centering\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Topic} & \textbf{Écrit par} & \textbf{Lu par} \\
+\midrule
+\texttt{sensors-raw} & producteur & NiFi (ConsumeKafka) \\
+\texttt{sensors-valid} & NiFi (PublishKafka) & Spark Streaming \\
+\texttt{sensors-invalid} & NiFi (PublishKafka) & tests, analyse des capteurs défaillants \\
+\bottomrule
+\end{tabular}
+\caption{Les trois topics (1 partition, facteur de réplication 1 sur un seul broker).}
+\end{table}
+
+%======================================================================
+\chapter{Contrôle des messages avec NiFi}\label{ch:nifi}
+
+\section{Le flux}
+Le flux \texttt{ai4i-ingestion} compte cinq processeurs (figure~\ref{fig:nifi_flow}). Il n'est pas dessiné à la main : le script \texttt{nifi/setup\_flow.py} le crée par l'API REST de NiFi. Il peut donc être reconstruit à l'identique en une commande. Le script vérifie aussi que chaque propriété existe vraiment : NiFi accepterait sans erreur un nom mal orthographié, qu'il traiterait comme une propriété dynamique.
+
+\capture{nifi_flow}{Le flux NiFi pendant l'envoi du flux temps réel : 121 messages lus en 5 minutes, puis aiguillés par ValidateRecord.}
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright}p{4.2cm}X}
+\toprule
+\textbf{Processeur} & \textbf{Configuration et rôle} \\
+\midrule
+ConsumeKafka\_2\_6 & Lit \texttt{sensors-raw} (groupe \texttt{nifi-validator}, depuis le début du topic). \\
+ValidateRecord & Lit le JSON en inférant son schéma, puis le compare au schéma de validation avec \emph{Strict Type Checking}. Sorties : \texttt{valid}, \texttt{invalid} (schéma non respecté) et \texttt{failure} (JSON illisible). \\
+PutHBaseRecord & Écrit les messages valides dans \texttt{sensor\_history}, avec \texttt{event\_id} comme clé de ligne et des valeurs encodées en texte. \\
+PublishKafka (valid) & Republie les messages valides dans \texttt{sensors-valid}, en conservant la clé. \\
+PublishKafka (invalid) & Envoie les sorties \texttt{invalid} et \texttt{failure} dans \texttt{sensors-invalid}. \\
+\bottomrule
+\end{tabularx}
+\caption{Les processeurs du flux. Chaque relation \texttt{failure} d'écriture reboucle sur son processeur : en cas d'indisponibilité de HBase ou de Kafka, le message est réessayé au lieu d'être perdu.}
+\end{table}
+
+\section{Le schéma de validation}
+Le schéma est un schéma Avro. Tous les champs y sont obligatoires, puisqu'aucun n'accepte \texttt{null}, et typés :
+\begin{lstlisting}
+{"type": "record", "name": "SensorEvent", "fields": [
+  {"name": "event_id", "type": "string"},  {"name": "event_time", "type": "string"},
+  {"name": "udi", "type": "int"},          {"name": "product_id", "type": "string"},
+  {"name": "type", "type": "string"},      {"name": "air_temperature", "type": "double"},
+  {"name": "process_temperature", "type": "double"},
+  {"name": "rotational_speed", "type": "int"}, {"name": "torque", "type": "double"},
+  {"name": "tool_wear", "type": "int"},    {"name": "machine_failure", "type": "int"}]}
+\end{lstlisting}
+
+Le lecteur JSON infère le schéma au lieu d'imposer le schéma strict. S'il imposait le schéma strict, il convertirait ou rejetterait les valeurs \emph{avant} la validation, et le message n'arriverait jamais dans la relation \texttt{invalid}.
+
+\section{Résultat}
+Sur les 10\,000 messages envoyés, NiFi en a rejeté exactement 198 : les 146 messages abîmés de l'historique et les 52 du flux. Il a laissé passer les 9\,802 autres, et aucun message abîmé ne s'est retrouvé dans HBase ni dans \texttt{sensors-valid}.
+
+%======================================================================
+\chapter{Historique dans HBase}\label{ch:hbase}
+
+La table \texttt{sensor\_history} a une seule famille de colonnes, \texttt{d}. La clé de ligne est l'identifiant de la mesure, complété par des zéros (\texttt{00001}). Ainsi, réécrire un même message ne crée pas de doublon : l'écriture est idempotente.
+
+\capture[0.8\textwidth]{hbase_table}{La table \texttt{sensor\_history} dans l'interface d'administration de HBase.}
+
+Voici une ligne de la table, lue avec \texttt{hbase shell} :
+\begin{lstlisting}
+ROW    COLUMN+CELL
+ 00001 column=d:air_temperature,     value=298.1
+ 00001 column=d:event_time,          value=2026-12-11T09:54:31.913516+00:00
+ 00001 column=d:machine_failure,     value=0
+ 00001 column=d:process_temperature, value=308.6
+ 00001 column=d:product_id,          value=M14860
+ 00001 column=d:rotational_speed,    value=1551
+ 00001 column=d:tool_wear,           value=0
+ 00001 column=d:torque,              value=42.8
+ 00001 column=d:type,                value=M
+ 00001 column=d:udi,                 value=1
+\end{lstlisting}
+
+Après l'envoi de l'historique, la table contient 7\,854 lignes, dont 296 pannes. NiFi y archive aussi les mesures du flux temps réel : la table atteint donc 9\,802 lignes à la fin, et un réentraînement profiterait de ces nouvelles données.
+
+%======================================================================
+\chapter{Entraînement et sélection du modèle avec Spark ML}\label{ch:ml}
+
+\section{Lecture de l'historique}
+\texttt{spark/train.py} lit la table par le serveur Thrift de HBase avec la bibliothèque happybase, puis construit un DataFrame Spark avec un schéma typé. Pour 10\textsuperscript{4} lignes, cette méthode est simple et suffisante. Au-delà de 10\textsuperscript{5} lignes, il faudrait passer au connecteur \texttt{hbase-spark}, qui lit les régions HBase en parallèle.
+
+\section{Prétraitement}
+Le prétraitement fait partie du \texttt{PipelineModel} sauvegardé. Le streaming applique donc exactement les mêmes transformations que l'entraînement, sans code dupliqué. Le pipeline enchaîne cinq étapes :
+\begin{enumerate}
+  \item \textbf{SQLTransformer} : il écarte les lignes incomplètes et calcule trois features physiques, inspirées des modes de panne décrits avec le jeu de données :
+\begin{lstlisting}[language=SQL]
+SELECT *, process_temperature - air_temperature    AS temp_diff,
+          torque * rotational_speed * 2 * PI() / 60 AS power,
+          tool_wear * torque                        AS strain
+FROM __THIS__ WHERE ... IS NOT NULL
+\end{lstlisting}
+  L'écart de température est lié aux pannes de dissipation thermique (HDF), la puissance aux pannes d'alimentation (PWF) et le produit usure~$\times$~couple aux surcontraintes (OSF).
+  \item \textbf{StringIndexer} puis \textbf{OneHotEncoder} sur le type de machine. Avec l'option \texttt{handleInvalid} à la valeur \texttt{keep}, on évite qu'un type inconnu dans le flux fasse planter le job.
+  \item \textbf{VectorAssembler} et \textbf{StandardScaler} sur les 8 variables numériques.
+  \item \textbf{VectorAssembler} final, qui produit le vecteur \texttt{features}.
+\end{enumerate}
+
+Comme les pannes ne représentent que 3,4~\% des lignes, chaque ligne reçoit un poids $w = n / (2\, n_c)$, où $n_c$ est l'effectif de sa classe. Les deux classes pèsent ainsi autant dans l'apprentissage.
+
+\section{Modèles comparés}
+L'historique est découpé en 80~\% pour l'entraînement et 20~\% pour le test. Pour chaque algorithme, une \texttt{TrainValidationSplit} choisit les hyperparamètres sur une partie de l'entraînement, en maximisant l'AUC-PR :
+\begin{table}[H]\centering\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Algorithme} & \textbf{Grille d'hyperparamètres} \\
+\midrule
+LogisticRegression & \texttt{regParam} $\in \{0;\ 0{,}01;\ 0{,}1\}$ \\
+DecisionTreeClassifier & \texttt{maxDepth} $\in \{5;\ 10\}$ \\
+RandomForestClassifier & \texttt{numTrees} $\in \{50;\ 100\}$, \texttt{maxDepth} $\in \{8;\ 12\}$ \\
+GBTClassifier & \texttt{maxDepth} $\in \{4;\ 6\}$, \texttt{maxIter} $= 50$ \\
+\bottomrule
+\end{tabular}
+\caption{Les quatre modèles et leurs grilles.}
+\end{table}
+
+\section{Résultats}
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar, width=0.82\textwidth, height=5.2cm, xmin=0, xmax=1,
+  symbolic y coords={LogisticRegression,DecisionTree,GBT,RandomForest},
+  ytick={LogisticRegression,DecisionTree,GBT,RandomForest}, bar width=11pt, bar shift=0pt, enlarge y limits=0.18,
+  xlabel={AUC-PR sur le jeu de test (plus haut = meilleur)},
+  nodes near coords, every node near coord/.append style={font=\small},
+  /pgf/number format/.cd, use comma, fixed, precision=3,
+  axis x line*=bottom, axis y line*=left, tick label style={font=\small}]
+\addplot[fill=trait!60, draw=none] coordinates {(0.445,LogisticRegression) (0.538,DecisionTree) (0.826,GBT)};
+\addplot[fill=accent, draw=none] coordinates {(0.868,RandomForest)};
+\end{axis}
+\end{tikzpicture}
+\caption{La forêt aléatoire obtient la meilleure AUC-PR et est retenue.}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Modèle} & \textbf{AUC-PR} & \textbf{AUC-ROC} & \textbf{Précision} & \textbf{Rappel} & \textbf{F1} \\
+\midrule
+\textbf{RandomForest (retenu)} & \textbf{0,868} & 0,966 & \textbf{0,953} & 0,732 & \textbf{0,828} \\
+GBT & 0,826 & \textbf{0,972} & 0,484 & 0,786 & 0,599 \\
+DecisionTree & 0,538 & 0,724 & 0,285 & 0,732 & 0,410 \\
+LogisticRegression & 0,445 & 0,937 & 0,183 & \textbf{0,857} & 0,302 \\
+\bottomrule
+\end{tabular}
+\caption{Scores sur le jeu de test. Précision, rappel et F1 sont calculés pour la classe « panne ».}\label{tab:resultats}
+\end{table}
+
+L'AUC-ROC varie peu d'un modèle à l'autre (de 0,72 à 0,97), alors que l'AUC-PR les sépare nettement. La régression logistique illustre bien ce piège : son AUC-ROC de 0,937 semble bonne, mais avec les poids de classe elle déclenche cinq fausses alertes pour une vraie panne (précision 0,183). La forêt aléatoire, elle, se trompe rarement quand elle annonce une panne (précision 0,953) et en trouve presque les trois quarts (rappel 0,732). Le modèle retenu est sauvegardé dans \texttt{models/best} et ses scores dans \texttt{models/metrics.json}.
+
+%======================================================================
+\chapter{Prédictions en streaming}\label{ch:stream}
+
+\texttt{spark/stream.py} lit \texttt{sensors-valid} avec Spark Structured Streaming. Toutes les 5 secondes, il prend les messages arrivés et décode le JSON avec le schéma des événements. Il applique ensuite le \texttt{PipelineModel} et écrit, pour chaque mesure, la prédiction et la probabilité de panne :
+\begin{lstlisting}[language=Python]
+def predict(model, events):
+    return (model.transform(events)
+            .withColumn("failure_proba", vector_to_array("probability")[1])
+            .select("event_id", "event_time", "type", ..., "machine_failure",
+                    F.col("prediction").cast("int").alias("prediction"),
+                    "failure_proba", F.current_timestamp().alias("processed_at")))
+\end{lstlisting}
+La même fonction sert au job de streaming et aux tests, sur des données statiques. Les résultats sont écrits en Parquet dans \texttt{data/predictions}, avec un répertoire de \emph{checkpoint} : après un redémarrage, le job reprend où il s'était arrêté, sans retraiter ni perdre de messages.
+
+\capture[0.82\textwidth]{spark_streaming}{Statistiques du job dans l'interface Spark : le débit d'entrée suit les 10 messages/s envoyés, et chaque micro-batch se traite en 2 à 4 secondes, donc plus vite que l'intervalle de 5 secondes.}
+
+\section{Qualité des prédictions sur le flux}
+\capture{zep_kpis}{Indicateurs calculés sur les 1\,948 mesures valides du flux.}
+\capture{zep_confusion}{Matrice de confusion : 24 pannes détectées, 15 manquées, 3 fausses alertes.}
+
+Sur des données que le modèle n'a jamais vues, il détecte 24 des 39 pannes (rappel 0,615) et se trompe 3 fois sur 27 alertes (précision 0,889). Le rappel est plus faible que sur le jeu de test (0,732). Avec seulement 39 pannes dans le flux, une seule panne manquée fait varier le rappel de 2,6 points : cet écart reste donc dans la marge d'incertitude.
+
+%======================================================================
+\chapter{Visualisation dans Zeppelin}\label{ch:zeppelin}
+
+Le notebook « AI4I - Prédictions temps réel » est créé et exécuté par \texttt{zeppelin/create\_note.py} via l'API REST de Zeppelin. Un paragraphe \texttt{\%spark} charge les prédictions Parquet et le fichier de métriques comme des vues SQL, puis chaque paragraphe \texttt{\%spark.sql} produit un tableau ou un graphique. Relancer le paragraphe de chargement rafraîchit les données.
+
+\capture{zep_modeles}{Comparaison des quatre modèles, lue depuis \texttt{models/metrics.json}.}
+\capture{zep_type}{Probabilité moyenne de panne prédite par type de machine : les produits de qualité basse (L) sont jugés les plus à risque.}
+\capture{zep_scatter}{Couple en fonction de la vitesse de rotation. Les pannes prédites (points foncés) se concentrent à couple élevé et faible vitesse, c'est-à-dire en surcharge mécanique.}
+\capture{zep_risque}{Les événements les plus à risque, triés par probabilité de panne décroissante.}
+
+%======================================================================
+\chapter{Tests}\label{ch:tests}
+
+\section{Tests unitaires}
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{>{\ttfamily}lX}
+\toprule
+\textbf{\normalfont Test} & \textbf{Ce qu'il vérifie} \\
+\midrule
+test\_to\_event\_types\_and\_no\_leak & Les valeurs sont correctement typées et les colonnes qui trahissent la cible sont absentes. \\
+test\_split\_80\_20 & Le découpage historique / flux donne 8\,000 et 2\,000 lignes, sans recouvrement. \\
+test\_invalid\_messages\_break\_schema & Chaque message abîmé viole réellement le schéma, et chaque message sain le respecte. \\
+test\_deterministic & Une même graine produit les mêmes messages invalides. \\
+test\_features & Les trois features dérivées et la taille du vecteur sont correctes. \\
+test\_class\_weights\_balance & Les deux classes ont le même poids total. \\
+test\_train\_select\_and\_predict & Le meilleur modèle est bien celui d'AUC-PR maximale. Un signal synthétique est appris (AUC-ROC > 0,8). Un type inconnu ne fait pas planter la prédiction, et une ligne incomplète est écartée. \\
+\bottomrule
+\end{tabularx}
+\caption{Les 7 tests unitaires (pytest), exécutés dans les conteneurs.}
+\end{table}
+
+\section{Test de bout en bout}
+\texttt{tests/check\_pipeline.py} interroge le système réel : les trois topics Kafka, HBase, le fichier de métriques et les prédictions. Il compare des \emph{ensembles d'identifiants}, pas seulement des effectifs, ce qui prouve que chaque message a pris le bon chemin :
+\begin{lstlisting}
+[OK] Kafka sensors-raw contient tous les événements (10000)
+[OK] NiFi : invalides -> sensors-invalid (198)
+[OK] NiFi : valides -> sensors-valid (9802)
+[OK] Aucun id à la fois valide et invalide
+[OK] HBase = tous les événements valides (9802 lignes)
+[OK] Aucun invalide dans HBase
+[OK] Plusieurs modèles comparés ['DecisionTree', 'GBT', 'LogisticRegression', 'RandomForest']
+[OK] Meilleur modèle = AUC-PR max (RandomForest, auc_pr=0.868)
+[OK] Une prédiction par événement live valide (1948)
+[OK] Aucune prédiction sur un invalide
+[OK] Prédictions bien formées
+     flux : 1948 événements, 39 pannes réelles, 27 prédites, 24 vraies détections, accuracy=0.991
+RÉSULTAT : TOUT OK
+\end{lstlisting}
+Toute la procédure a été rejouée depuis une installation vide (\texttt{docker compose down}, sorties effacées) en suivant le README. Elle a donné les mêmes résultats, au millième près.
+
+%======================================================================
+\chapter{Difficultés rencontrées}
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright}p{5.2cm}X}
+\toprule
+\textbf{Problème} & \textbf{Solution} \\
+\midrule
+NiFi 2.x ne fournit plus de processeurs HBase. & Utilisation de NiFi 1.28.1. \\
+Docker Desktop plantait au démarrage à cause d'un fichier socket orphelin (\texttt{dockerInference}). & Suppression du fichier, puis redémarrage. \\
+L'image Spark utilise Python 3.8 : numpy 1.26 est introuvable, et pyspark n'est pas importable depuis \texttt{python3}. & numpy 1.24 et pandas 2.0 ; \texttt{PYTHONPATH} pointant vers \texttt{/opt/spark/python}. \\
+\texttt{spark-submit --packages} échoue dans cette image (résolution Ivy). & Les jars du connecteur Kafka sont intégrés à l'image Docker. \\
+Le CSV de l'UCI commence par un BOM : la colonne \texttt{UDI} était introuvable. & Lecture avec l'encodage \texttt{utf-8-sig}. \\
+PutHBaseRecord stocke \texttt{event\_id} comme clé de ligne et non comme colonne : l'entraînement voyait \texttt{null} partout et vidait le jeu de données. & L'identifiant est relu depuis la clé de ligne. \\
+Les noms de colonnes AI4I (\texttt{Air temperature [K]}) sont invalides en Avro. & Renommage en snake\_case dans le producteur. \\
+Les messages étaient horodatés à leur préparation, avant l'envoi, et le graphique temporel n'avait qu'un point. & Horodatage au moment de l'envoi. \\
+\bottomrule
+\end{tabularx}
+\caption{Problèmes rencontrés et solutions apportées.}
+\end{table}
+
+%======================================================================
+\chapter{Limites et perspectives}
+
+\begin{itemize}
+  \item \textbf{Biais de sélection.} Le meilleur modèle est choisi sur le même jeu de test que celui des scores présentés : ces scores sont donc légèrement optimistes. Un jeu de validation séparé, ou une validation croisée, corrigerait ce biais.
+  \item \textbf{Seuil de décision.} Le seuil de 0,5 n'a pas été réglé. Un seuil plus bas augmenterait le rappel, au prix de plus de fausses alertes. Le bon compromis dépend du coût d'une panne manquée face à celui d'une intervention inutile.
+  \item \textbf{Passage à l'échelle.} Tout tourne sur une machine, avec un broker Kafka, une partition et Spark en mode local. En production, il faudrait plusieurs brokers et partitions, un cluster Spark et le connecteur \texttt{hbase-spark}, plutôt que Thrift, pour lire l'historique.
+  \item \textbf{Validation métier.} Les schémas Avro ne vérifient que la présence et le type des champs. Une vitesse négative passerait le contrôle. Un processeur NiFi QueryRecord pourrait ajouter des contrôles de plage.
+  \item \textbf{Réentraînement.} L'historique grossit avec le flux, mais le réentraînement est manuel. Une tâche planifiée pourrait réentraîner le modèle et ne le remplacer que s'il fait mieux sur des données récentes.
+  \item \textbf{Persistance.} Les données HBase, Kafka et NiFi vivent dans les conteneurs. Des volumes Docker nommés les conserveraient après un \texttt{docker compose down}.
+\end{itemize}
+
+%======================================================================
+\chapter{Conclusion}
+
+Le pipeline couvre toute la chaîne demandée : collecte de mesures simulées, transport par Kafka, contrôle par NiFi, historique dans HBase, apprentissage et sélection de modèle avec Spark ML, prédiction continue avec Spark Structured Streaming, et visualisation dans Zeppelin. La forêt aléatoire retenue atteint une AUC-PR de 0,868. Sur le flux, elle détecte 24 pannes sur 39 avec seulement 3 fausses alertes sur 1\,948 mesures. Les tests prouvent que chaque message suit le bon chemin : aucun des 198 messages abîmés n'atteint l'historique ni le modèle. Enfin, toute la plateforme se reconstruit à l'identique à partir du dépôt, avec quelques commandes.
+
+%======================================================================
+\appendix
+\chapter{Lancer le projet}
+
+Prérequis : Docker Desktop (8~Go alloués) et Python 3. Depuis le dossier du projet, dans PowerShell :
+\begin{lstlisting}
+docker compose up -d --build                 # puis attendre ~1 minute
+foreach ($t in "sensors-raw","sensors-valid","sensors-invalid") {
+  docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 `
+    --create --if-not-exists --topic $t --partitions 1 --replication-factor 1 }
+"create 'sensor_history','d'" | docker compose exec -T hbase hbase shell -n
+python nifi/setup_flow.py
+docker compose exec producer python producer.py history
+docker compose exec spark spark-submit --driver-memory 1500m /app/train.py
+docker compose exec spark spark-submit --driver-memory 1200m /app/stream.py
+# dans un 2e terminal, après « Batch: 0 » :
+docker compose exec producer python producer.py stream --rate 20
+python zeppelin/create_note.py
+docker compose exec spark spark-submit /tests/check_pipeline.py
+\end{lstlisting}
+
+\chapter{Arborescence}
+\begin{lstlisting}
+docker-compose.yml        infrastructure (6 conteneurs)
+producer/producer.py      simulateur de capteurs -> Kafka
+nifi/setup_flow.py        construction du flux NiFi par l'API REST
+spark/common.py           schéma des événements + prétraitement partagé
+spark/train.py            entraînement et sélection depuis HBase
+spark/stream.py           prédictions en streaming
+zeppelin/create_note.py   création du notebook de visualisation
+tests/                    tests unitaires + test de bout en bout
+data/ai4i2020.csv         jeu de données (UCI)
+\end{lstlisting}
+
+\end{document}
