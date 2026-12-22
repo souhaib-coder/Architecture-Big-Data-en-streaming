@@ -1,0 +1,206 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{textcomp}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{accent}{HTML}{C0392B}
+\definecolor{fond}{HTML}{F4F6F7}
+\definecolor{trait}{HTML}{7F8C8D}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{fond},
+  frame=single, rulecolor=\color{trait!50},
+  breaklines=true, columns=flexible, keepspaces=true,
+  keywordstyle=\color{accent}\bfseries,
+  commentstyle=\color{trait}\itshape,
+  stringstyle=\color{teal},
+  showstringspaces=false, upquote=true,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {É}{{\'E}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ù}{{\`u}}1 {û}{{\^u}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1
+           {→}{{$\rightarrow$}}1 {×}{{$\times$}}1
+}
+
+\newcommand{\capture}[3][\textwidth]{%
+  \begin{figure}[H]\centering
+  \fbox{\includegraphics[width=\dimexpr#1-2\fboxsep-2\fboxrule\relax]{images/installation/#2}}
+  \caption{#3}\label{fig:#2}
+  \end{figure}}
+
+
+\title{\textbf{Installation et configuration des outils}\\[4pt]
+\large Architecture Big Data en streaming : Kafka, NiFi, HBase, Spark et Zeppelin}
+\author{Souhaib Sellab \\ Hicham Chakir}
+\date{15 décembre 2026}
+\setlength{\emergencystretch}{3em}
+\begin{document}
+\maketitle
+
+Ce dossier montre comment les outils du projet sont installés et configurés. Les sorties de commandes et les captures viennent de la plateforme du projet, les 14 et 15 décembre 2026.
+
+\tableofcontents
+\newpage
+
+\section{Vue d'ensemble}
+Tous les outils tournent dans des conteneurs Docker décrits dans \texttt{docker-compose.yml}. Seuls Docker Desktop et Python~3 sont à installer sur la machine.
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{@{}llXl@{}}
+\toprule
+\textbf{Outil} & \textbf{Version} & \textbf{Image Docker de base} & \textbf{Accès} \\
+\midrule
+Apache Kafka & 3.8.0 & \texttt{apache/kafka:3.8.0} & \texttt{localhost:29092} \\
+Apache NiFi & 1.28.1 & \texttt{apache/nifi:1.28.1} & \url{http://localhost:8080/nifi} \\
+HBase & 2.1.3 & \texttt{harisekhon/hbase:2.1} & \url{http://localhost:16010} \\
+Apache Spark & 3.5.3 & \texttt{apache/spark:3.5.3-python3} & \url{http://localhost:4040} \\
+Apache Zeppelin & 0.11.2 & \texttt{apache/zeppelin:0.11.2} & \url{http://localhost:8081} \\
+Producteur & Python 3.12 & \texttt{python:3.12-slim} & -- \\
+\bottomrule
+\end{tabularx}
+\caption{Outils, versions et accès. Les images de Spark, de Zeppelin et du producteur sont complétées par un Dockerfile du projet. L'interface de Spark n'est accessible que pendant un job.}
+\end{table}
+
+\section{Docker}
+Docker Desktop doit disposer de 8~Go de mémoire. Versions utilisées :
+\begin{lstlisting}
+> docker --version
+Docker version 29.1.2, build 890dcca
+> docker compose version
+Docker Compose version v2.40.3-desktop.1
+\end{lstlisting}
+
+Une commande télécharge les images, construit celles du projet et démarre les six conteneurs :
+\begin{lstlisting}
+> docker compose up -d --build
+> docker compose ps
+SERVICE    IMAGE                   PORTS
+hbase      harisekhon/hbase:2.1    0.0.0.0:16010->16010/tcp
+kafka      apache/kafka:3.8.0      0.0.0.0:29092->29092/tcp
+nifi       apache/nifi:1.28.1      0.0.0.0:8080->8080/tcp
+producer   bigdata-ai4i-producer
+spark      bigdata-ai4i-spark      0.0.0.0:4040->4040/tcp
+zeppelin   bigdata-ai4i-zeppelin   0.0.0.0:8081->8080/tcp
+\end{lstlisting}
+(Colonne \texttt{STATUS} et adresses IPv6 retirées pour la lisibilité.)
+
+\section{Apache Kafka}
+Kafka fonctionne en mode KRaft, donc sans ZooKeeper : le même nœud est broker et contrôleur. Les conteneurs le joignent par \texttt{kafka:9092}, la machine hôte par \texttt{localhost:29092}. La création automatique des topics est désactivée.
+\lstinputlisting[firstline=4,lastline=22,title={\texttt{docker-compose.yml}, service \texttt{kafka}}]{../docker-compose.yml}
+
+Les trois topics sont créés avec une partition et un facteur de réplication de 1 :
+\begin{lstlisting}
+foreach ($t in "sensors-raw","sensors-valid","sensors-invalid") {
+  docker compose exec kafka /opt/kafka/bin/kafka-topics.sh `
+    --bootstrap-server kafka:9092 --create --if-not-exists --topic $t --partitions 1 --replication-factor 1 }
+\end{lstlisting}
+Vérification avec \texttt{kafka-topics.sh -{}-describe} (extrait) puis \texttt{kafka-get-offsets.sh} (extrait) :
+\begin{lstlisting}
+Topic: sensors-raw      PartitionCount: 1  ReplicationFactor: 1
+Topic: sensors-valid    PartitionCount: 1  ReplicationFactor: 1
+Topic: sensors-invalid  PartitionCount: 1  ReplicationFactor: 1
+
+sensors-raw:0:10000
+sensors-valid:0:9802
+sensors-invalid:0:198
+\end{lstlisting}
+Les nombres concordent : 9\,802 messages valides et 198 invalides font bien 10\,000 messages reçus.
+
+\section{Apache NiFi}
+La version 1.28.1 a été choisie car NiFi~2 ne fournit plus les processeurs HBase. L'interface est en HTTP sans authentification, pour un usage local uniquement.
+\lstinputlisting[firstline=30,lastline=38,title={\texttt{docker-compose.yml}, service \texttt{nifi}}]{../docker-compose.yml}
+
+\capture{flux}{Le flux \texttt{ai4i-ingestion} en marche, après l'envoi de l'historique : 8\,000 messages lus, 7\,854 valides et 146 invalides.}
+
+\subsection{Services de contrôle}
+\capture{services}{Les trois services : client HBase, lecteur JSON et écrivain JSON, tous activés.}
+Le client HBase utilise \texttt{ZooKeeper Quorum = hbase}, \texttt{ZooKeeper Client Port = 2181} et \texttt{ZooKeeper ZNode Parent = /hbase}. Le lecteur déduit le schéma des messages ; l'écrivain produit un objet JSON par ligne.
+
+\subsection{Processeurs}
+Les captures suivantes ont été prises flux arrêté, car NiFi n'autorise la modification d'un processeur que dans cet état.
+\capture[0.78\textwidth]{consume}{ConsumeKafka : lecture du topic \texttt{sensors-raw} avec le groupe \texttt{nifi-validator}.}
+\capture[0.78\textwidth]{validate}{ValidateRecord : schéma Avro, champs supplémentaires refusés et typage strict.}
+\capture[0.78\textwidth]{puthbase}{PutHBaseRecord : écriture dans \texttt{sensor\_history}, clé de ligne \texttt{event\_id}, famille \texttt{d}.}
+\capture[0.78\textwidth]{publish}{PublishKafka vers \texttt{sensors-valid}. Le second processeur est identique, vers \texttt{sensors-invalid}.}
+
+\section{HBase}
+L'image regroupe ZooKeeper, le master, un region server et le serveur Thrift, utilisé par Spark pour lire l'historique.
+\lstinputlisting[firstline=24,lastline=28,title={\texttt{docker-compose.yml}, service \texttt{hbase}}]{../docker-compose.yml}
+Configuration active dans le conteneur (\texttt{/hbase/conf/hbase-site.xml}) :
+\begin{lstlisting}
+hbase.cluster.distributed = true
+hbase.rootdir             = /hbase-data
+hbase.zookeeper.quorum    = localhost:2181
+\end{lstlisting}
+Création de la table, avec une seule famille de colonnes \texttt{d}, puis vérification :
+\begin{lstlisting}
+> "create 'sensor_history','d'" | docker compose exec -T hbase hbase shell -n
+
+status
+1 active master, 0 backup masters, 1 servers, 0 dead, 3.0000 average load
+count 'sensor_history'
+9802 row(s)
+\end{lstlisting}
+\capture{hbase_master}{Interface web du master HBase.}
+\capture{hbase_table}{La table \texttt{sensor\_history} et sa famille de colonnes \texttt{d}.}
+
+\section{Apache Spark (Streaming et ML)}
+L'image officielle est complétée par les bibliothèques Python et par le connecteur Kafka, intégré à l'image pour ne rien télécharger au lancement.
+\lstinputlisting[title={\texttt{spark/Dockerfile}}]{../spark/Dockerfile}
+\lstinputlisting[firstline=40,lastline=50,title={\texttt{docker-compose.yml}, service \texttt{spark}}]{../docker-compose.yml}
+Vérification des versions et du connecteur (extraits) :
+\begin{lstlisting}
+> docker compose exec spark spark-submit --version
+version 3.5.3
+Using Scala version 2.12.18, OpenJDK 64-Bit Server VM, 11.0.24
+
+> docker compose exec spark pip list
+happybase 1.2.0   numpy 1.24.4   pandas 2.0.3   pytest 8.3.3
+
+> docker compose exec spark ls /opt/spark/jars
+kafka-clients-3.4.1.jar
+spark-sql-kafka-0-10_2.12-3.5.3.jar
+spark-token-provider-kafka-0-10_2.12-3.5.3.jar
+commons-pool2-2.11.1.jar
+\end{lstlisting}
+L'entraînement et le streaming se lancent avec une mémoire limitée :
+\begin{lstlisting}
+docker compose exec spark spark-submit --driver-memory 1500m /app/train.py
+docker compose exec spark spark-submit --driver-memory 1200m /app/stream.py
+\end{lstlisting}
+\capture[0.6\textwidth]{spark_ui}{Spark UI pendant le streaming : environ 20 événements par seconde en entrée.}
+
+\section{Apache Zeppelin}
+L'image officielle reçoit une installation complète de Spark 3.5.3, nécessaire à l'interpréteur \texttt{\%spark}.
+\lstinputlisting[title={\texttt{zeppelin/Dockerfile}}]{../zeppelin/Dockerfile}
+\lstinputlisting[firstline=60,lastline=70,title={\texttt{docker-compose.yml}, service \texttt{zeppelin}}]{../docker-compose.yml}
+\capture{zep_interpreter}{Interpréteur \texttt{spark} : \texttt{SPARK\_HOME = /opt/spark}, exécution locale (\texttt{local[*]}).}
+\capture{zep_note}{Le notebook du projet : 1\,948 prédictions chargées depuis les fichiers Parquet.}
+
+\section{Producteur de données}
+Ce conteneur simule les capteurs à partir du fichier \texttt{data/ai4i2020.csv} et publie dans Kafka avec \texttt{confluent-kafka} 2.6.0.
+\lstinputlisting[title={\texttt{producer/Dockerfile}}]{../producer/Dockerfile}
+\begin{lstlisting}
+docker compose exec producer python producer.py history            # 8 000 événements
+docker compose exec producer python producer.py stream --rate 20   # 2 000 événements
+\end{lstlisting}
+
+\section{Arrêt et redémarrage}
+\begin{lstlisting}
+docker compose stop    # arrête les conteneurs en gardant les données
+docker compose start   # les redémarre
+\end{lstlisting}
+\texttt{docker compose down} supprime les conteneurs, et avec eux les topics Kafka, la table HBase et le flux NiFi : il faut alors refaire leur création.
+\end{document}
